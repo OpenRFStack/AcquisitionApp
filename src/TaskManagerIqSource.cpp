@@ -252,7 +252,7 @@ uint16_t TaskManagerIqSource::submitTask()
     bool accepted = (j.value("status", "REJECTED") == "ACCEPTED") || j.value("accepted", false);
     if (!accepted)
     {
-        throw std::runtime_error("Task rejected: " + j.value("reject_reason", "unknown"));
+        throw SourceRejected("Task rejected: " + j.value("reject_reason", "unknown"));
     }
     task_id_ = j.value("task_id", "");
 

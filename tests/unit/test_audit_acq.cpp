@@ -17,6 +17,8 @@ Contact author for permission: https://github.com/OpenRFStack
 #include "SweepConfig.hpp"
 
 #include <gtest/gtest.h>
+#include <spdlog/sinks/ostream_sink.h>
+#include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <atomic>
@@ -25,6 +27,8 @@ Contact author for permission: https://github.com/OpenRFStack
 #include <mutex>
 #include <random>
 #include <set>
+#include <sstream>
+#include <stdexcept>
 #include <thread>
 #include <tuple>
 
@@ -635,3 +639,87 @@ Subject to Personal Use License
 https://github.com/OpenRFStack
 ========================================================================
 */
+
+// ACQ-36: a rejected SCAN (radio busy with higher-rank work) is normal
+// contention, but it was logged as an error every retry (25 error lines a
+// minute on a shared RTL-SDR). Other failures (timeouts) stay errors.
+namespace
+{
+class FailingSource : public IqSource
+{
+public:
+    explicit FailingSource(bool rejected)
+        : rejected_(rejected)
+    {
+    }
+
+    void open() override
+    {
+        ++opens;
+        if (rejected_)
+            throw SourceRejected("Task rejected: No device satisfies constraints");
+        throw std::runtime_error("Task request timed out");
+    }
+
+    void close() override
+    {
+    }
+
+    void stop() override
+    {
+    }
+
+    bool next(Dwell&) override
+    {
+        return false;
+    }
+
+    int numChannels() const override
+    {
+        return 1;
+    }
+
+    std::atomic<int> opens{0};
+
+private:
+    bool rejected_;
+};
+
+int errorLinesWhileFailing(bool rejected)
+{
+    std::ostringstream os;
+    auto               old  = spdlog::default_logger();
+    auto               sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(os);
+    auto               lg   = std::make_shared<spdlog::logger>("acq36", sink);
+    lg->set_pattern("%l %v");
+    lg->set_level(spdlog::level::info);
+    spdlog::set_default_logger(lg);
+    SweepConfig cfg;
+    cfg.device.rx_channels = 1;
+    cfg.sweep.start_hz     = au::hertz(96e6);
+    cfg.sweep.stop_hz      = au::hertz(104e6);
+    FailingSource   src(rejected);
+    SpectrumScanner sc(cfg,
+                       &src,
+                       [](const Detection&)
+                       {
+                       });
+    sc.start();
+    for (int i = 0; i < 300 && src.opens.load() < 2; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    sc.stop();
+    spdlog::set_default_logger(old);
+    EXPECT_GE(src.opens.load(), 2);
+    int                n = 0;
+    std::istringstream is(os.str());
+    for (std::string l; std::getline(is, l);)
+        n += l.rfind("error ", 0) == 0;
+    return n;
+}
+}  // namespace
+
+TEST(AuditAcq, Acq36_RejectedScanIsNotLoggedAsAnError)
+{
+    EXPECT_EQ(errorLinesWhileFailing(/*rejected=*/true), 0);
+    EXPECT_GE(errorLinesWhileFailing(/*rejected=*/false), 2);
+}

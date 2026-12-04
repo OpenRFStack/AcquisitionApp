@@ -24,6 +24,8 @@ Contact author for permission: https://github.com/OpenRFStack
  */
 #include <complex>
 #include <cstdint>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 #include <au/units/hertz.hh>
@@ -49,6 +51,13 @@ struct Dwell
     std::vector<std::vector<std::complex<float>>> ch_samples;
 };
 
+/// The controller refused the request (radio busy, constraints): expected
+/// under contention, unlike a timeout or a broken connection (ACQ-36).
+struct SourceRejected : std::runtime_error
+{
+    using std::runtime_error::runtime_error;
+};
+
 /**
  * @brief Abstract source of IQ dwells consumed by SpectrumScanner.
  *
@@ -64,7 +73,8 @@ public:
 
     /**
      * @brief Connect to the source (open device or submit task).
-     * @throws std::runtime_error on connection failure.
+     * @throws SourceRejected if the controller refused the request,
+     *         std::runtime_error on other failures.
      */
     virtual void open() = 0;
 

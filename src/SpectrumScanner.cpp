@@ -86,8 +86,33 @@ void SpectrumScanner::sweepLoop()
     long                 sum_sweeps = 0, sum_rejected = 0;
     uint64_t             sum_det0   = detections_.load();
     bool                 first_open = true;
+    std::string          last_reject;
     while (running_)
     {
+        // Per-sweep lines are at debug (several per sweep flooded journald
+        // with fast radios); one summary a minute at info instead.
+        if (const auto now = steady_clock::now(); now - sum_since >= minutes(1))
+        {
+            // A minute of rejections without one sweep is a warning (e.g. a
+            // config no radio can satisfy), with the reason.
+            spdlog::log(sum_sweeps == 0 && sum_rejected > 0 ? spdlog::level::warn
+                                                            : spdlog::level::info,
+                        "[Scanner] {:.3f}-{:.3f} MHz: {} sweeps, {} rejected, {} detections "
+                        "in the last {:.0f} s{}{}",
+                        cfg_.sweep.start_hz.in(au::hertz) / 1e6,
+                        cfg_.sweep.stop_hz.in(au::hertz) / 1e6,
+                        sum_sweeps,
+                        sum_rejected,
+                        detections_.load() - sum_det0,
+                        duration<double>(now - sum_since).count(),
+                        sum_rejected ? "; last: " : "",
+                        sum_rejected ? last_reject : std::string());
+            sum_since    = now;
+            sum_sweeps   = 0;
+            sum_rejected = 0;
+            sum_det0     = detections_.load();
+        }
+
         try
         {
             source_->open();
@@ -111,34 +136,23 @@ void SpectrumScanner::sweepLoop()
             // Back off 0.5 s doubling to 5 s: a fixed 5 s left the scanner
             // idle long after the radio was free again (a rejection costs the
             // controller a few ms). Reset after the next successful open.
-            spdlog::error(
-                "[Scanner] source open failed: {} — retrying in {} ms", e.what(), retry_ms);
+            // A rejection (radio busy with higher-rank work) is normal
+            // contention and counted in the minute summary; 25 error lines
+            // a minute on a shared RTL-SDR buried real errors (ACQ-36).
+            spdlog::log(dynamic_cast<const SourceRejected*>(&e) ? spdlog::level::debug
+                                                                : spdlog::level::err,
+                        "[Scanner] source open failed: {} — retrying in {} ms",
+                        e.what(),
+                        retry_ms);
             for (int waited = 0; waited < retry_ms && running_; waited += 100)
                 std::this_thread::sleep_for(milliseconds(100));
             retry_ms = std::min(2 * retry_ms, kMaxRetryMs);
             ++sum_rejected;
+            last_reject = e.what();
             continue;
         }
         retry_ms = kMinRetryMs;
         ++sum_sweeps;
-        // Per-sweep lines are at debug (several per sweep flooded journald
-        // with fast radios); one summary a minute at info instead.
-        if (const auto now = steady_clock::now(); now - sum_since >= minutes(1))
-        {
-            spdlog::info("[Scanner] {:.3f}-{:.3f} MHz: {} sweeps, {} rejected, {} detections "
-                         "in the last {:.0f} s",
-                         cfg_.sweep.start_hz.in(au::hertz) / 1e6,
-                         cfg_.sweep.stop_hz.in(au::hertz) / 1e6,
-                         sum_sweeps,
-                         sum_rejected,
-                         detections_.load() - sum_det0,
-                         duration<double>(now - sum_since).count());
-            sum_since    = now;
-            sum_sweeps   = 0;
-            sum_rejected = 0;
-            sum_det0     = detections_.load();
-        }
-
         // First open at info (deployment scripts wait for it), then debug.
         spdlog::log(first_open ? spdlog::level::info : spdlog::level::debug,
                     "[Scanner] source open: {} channel(s)  {:.3f}–{:.3f} MHz",
