@@ -24,6 +24,7 @@ Contact author for permission: https://github.com/OpenRFStack
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <mutex>
 #include <random>
 #include <set>
@@ -722,4 +723,127 @@ TEST(AuditAcq, Acq36_RejectedScanIsNotLoggedAsAnError)
 {
     EXPECT_EQ(errorLinesWhileFailing(/*rejected=*/true), 0);
     EXPECT_GE(errorLinesWhileFailing(/*rejected=*/false), 2);
+}
+
+// Guard: one dwell with non-finite samples (a driver glitch, a corrupt
+// packet) must not poison the per-frequency state (noise floor EMA,
+// persistence) — detections at that frequency must come back.
+namespace
+{
+class SequenceSource : public IqSource
+{
+public:
+    SequenceSource(std::vector<Dwell> d)
+        : d_(std::move(d))
+    {
+    }
+
+    void open() override
+    {
+        running_ = true;
+    }
+
+    void close() override
+    {
+    }
+
+    void stop() override
+    {
+        running_ = false;
+    }
+
+    bool next(Dwell& d) override
+    {
+        if (!running_)
+            return false;
+        const size_t i = idx.load();
+        if (i >= d_.size())
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            return false;
+        }
+        d   = d_[i];
+        idx = i + 1;
+        return true;
+    }
+
+    int numChannels() const override
+    {
+        return 1;
+    }
+
+    std::atomic<size_t> idx{0};
+
+private:
+    std::vector<Dwell> d_;
+    std::atomic<bool>  running_{false};
+};
+}  // namespace
+
+TEST(AuditAcq, NonFiniteDwellDoesNotPoisonTheFrequency)
+{
+    for (float bad :
+         {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()})
+    {
+        SweepConfig cfg;
+        cfg.device.rx_channels     = 1;
+        cfg.device.sample_rate     = au::hertz(1e6);
+        cfg.sweep.start_hz         = au::hertz(99.5e6);
+        cfg.sweep.stop_hz          = au::hertz(100.5e6);
+        cfg.sweep.fft_size         = 1024;
+        cfg.sweep.dwell_samples    = 8192;
+        cfg.sweep.threshold_db     = 10.0;
+        cfg.sweep.min_signal_bw_hz = au::hertz(1000.0);
+        std::mt19937                    g(39);
+        std::normal_distribution<float> nd(0.f, 0.003f);
+        auto                            dwell = [&](bool poison)
+        {
+            Dwell d;
+            d.center_hz      = au::hertz(100e6);
+            d.sample_rate_hz = 1e6;
+            auto v           = tone(8192, 0.1, 0.05f);  // +100 kHz, ~-26 dBFS
+            for (auto& x : v)
+                x += std::complex<float>(nd(g), nd(g));
+            if (poison)
+                v[100] = {bad, bad};
+            d.ch_samples = {v};
+            return d;
+        };
+        std::vector<Dwell> seq;
+        for (int i = 0; i < 40; ++i)
+            seq.push_back(dwell(i == 15));
+        SequenceSource   src(seq);
+        std::mutex       mu;
+        std::vector<int> per(41, 0);
+        std::vector<int> bad_vals;
+        SpectrumScanner  sc(cfg,
+                           &src,
+                           [&](const Detection& det)
+                           {
+                               std::lock_guard lk(mu);
+                               ++per[std::min<size_t>(src.idx.load(), 40)];
+                               if (!std::isfinite(det.snr_db) || !std::isfinite(det.power_db)
+                                   || !std::isfinite(det.noise_floor_db))
+                                   bad_vals.push_back((int)src.idx.load());
+                           });
+        sc.start();
+        for (int i = 0; i < 400 && src.idx.load() < seq.size(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        sc.stop();
+        int before = 0, after = 0;
+        for (int i = 6; i <= 15; ++i)
+            before += per[(size_t)i];
+        for (int i = 31; i <= 40; ++i)
+            after += per[(size_t)i];
+        std::printf("non-finite dwell (%s): detections in dwells 6-15: %d, 31-40: %d, non-finite "
+                    "values: %zu\n",
+                    std::isnan(bad) ? "NaN" : "Inf",
+                    before,
+                    after,
+                    bad_vals.size());
+        EXPECT_GT(before, 0);
+        EXPECT_GT(after, 0) << "the tone never came back after one non-finite dwell";
+        EXPECT_TRUE(bad_vals.empty()) << "detection with a non-finite power / SNR";
+    }
 }
