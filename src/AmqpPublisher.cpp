@@ -241,15 +241,36 @@ proton::message AmqpPublisher::makeMessage(const Detection& d) const
     // IQ snapshot: base64-encoded raw float32 bytes (~11 KB) instead of a
     // JSON float array (~28 KB). Receivers decode with sdr::base64::decodeFloats().
     // Backward-compatible decoders fall back to "iq_snapshot" (JSON array).
+    //
+    // All detections of one dwell share the snapshot: it is encoded once
+    // (cached by pointer) and appended as text — base64 needs no escaping —
+    // instead of being re-encoded and copied + escape-scanned by
+    // json::dump() for every detection (ACQ-34).
+    std::shared_ptr<const std::string> b64;
     if (d.iq_snapshot && !d.iq_snapshot->empty())
     {
-        body["iq_snapshot_b64"] =
-            sdr::base64::encode(d.iq_snapshot->data(), d.iq_snapshot->size() * sizeof(float));
         body["snapshot_sample_rate_sps"] = d.snapshot_sample_rate_sps.in(au::hertz);
+        std::lock_guard lk(snap_cache_mu_);
+        if (snap_cache_src_.lock() != d.iq_snapshot)
+        {
+            snap_cache_src_ = d.iq_snapshot;
+            snap_cache_b64_ = std::make_shared<const std::string>(
+                sdr::base64::encode(d.iq_snapshot->data(), d.iq_snapshot->size() * sizeof(float)));
+        }
+        b64 = snap_cache_b64_;
     }
 
+    std::string text = body.dump();
+    if (b64)
+    {
+        text.pop_back();  // '}'
+        text.reserve(text.size() + b64->size() + 24);
+        text += ",\"iq_snapshot_b64\":\"";
+        text += *b64;
+        text += "\"}";
+    }
     proton::message msg;
-    msg.body(body.dump());
+    msg.body(std::move(text));
     msg.content_type("application/json");
     return msg;
 }

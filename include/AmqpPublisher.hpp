@@ -37,6 +37,7 @@ Contact author for permission: https://github.com/OpenRFStack
 
 #include <atomic>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -134,6 +135,11 @@ private:
     void            enqueue(proton::message msg);
     void            flush();
     proton::message makeMessage(const Detection& d) const;
+
+    // Last encoded IQ snapshot (shared by all detections of a dwell), ACQ-34.
+    mutable std::mutex                              snap_cache_mu_;
+    mutable std::weak_ptr<const std::vector<float>> snap_cache_src_;
+    mutable std::shared_ptr<const std::string>      snap_cache_b64_;
 };
 
 }  // namespace acq
