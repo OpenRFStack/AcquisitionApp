@@ -143,6 +143,20 @@ void TaskManagerIqSource::bindUdp(uint16_t port)
     int rcvbuf = 50 * 1024 * 1024;
     if (setsockopt(udp_fd_, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf)) < 0)
         spdlog::warn("[TaskMgrSrc] SO_RCVBUF failed: {}", strerror(errno));
+    // The kernel silently caps this at 2 x net.core.rmem_max (Fedora/Debian
+    // default 212992 -> 416 KiB). An RTL-SDR delivers 1 MiB USB buffers in
+    // bursts: HIL, 60 s at 2.048 MS/s, 14 gaps / 31 packets lost at the
+    // default, none at rmem_max = 64 MiB (ACQ-38). Say so once.
+    static std::atomic<bool> warned{false};
+    int                      eff = 0;
+    socklen_t                len = sizeof eff;
+    if (getsockopt(udp_fd_, SOL_SOCKET, SO_RCVBUF, &eff, &len) == 0 && eff < rcvbuf
+        && !warned.exchange(true))
+        spdlog::warn("[TaskMgrSrc] UDP receive buffer capped at {} KiB (asked {} MiB): IQ bursts "
+                     "will drop packets — raise net.core.rmem_max (e.g. sysctl -w "
+                     "net.core.rmem_max=67108864)",
+                     eff / 1024,
+                     rcvbuf >> 20);
 
     struct sockaddr_in addr{};
     addr.sin_family = AF_INET;

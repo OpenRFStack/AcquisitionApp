@@ -217,6 +217,23 @@ ctest --test-dir build/tests --output-on-failure  # C++ unit tests
 
 Test suite covers `FftProcessor`, `SpectrumScanner`, `SweepConfig`, and `GpsCache` (C++), plus `sdr_recon.py` GPS logic (Python via pytest). Both run in CI.
 
+## Host tuning
+
+The IQ stream arrives over UDP in bursts (an RTL-SDR delivers 1 MiB USB
+buffers at once). Linux caps a socket's receive buffer at 2 × `net.core.rmem_max`
+— 416 KiB with the usual default — and drops what does not fit. On the HIL
+RTL-SDR (2.048 MS/s, 60 s) the default lost 31 packets in 14 gaps; with
+64 MiB none. AcquisitionApp warns once at start-up when its buffer is capped.
+
+```sh
+# /etc/sysctl.d/90-openrf.conf
+net.core.rmem_max = 67108864   # AcquisitionApp IQ receive
+net.core.wmem_max = 8388608    # SdrResourceManager IQ send (it asks for 8 MiB)
+```
+
+Apply with `sysctl --system`. In Kubernetes these are node settings (not
+namespaced): set them on the host.
+
 ## Detection output
 
 Each detection published to `rf.detections` (schema version **1.3**) contains:
