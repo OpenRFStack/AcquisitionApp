@@ -12,6 +12,8 @@ Contact author for permission: https://github.com/OpenRFStack
 */
 #include "SpectrumScanner.hpp"
 
+#include "Shutdown.hpp"
+
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
@@ -79,7 +81,11 @@ void SpectrumScanner::stop()
 void SpectrumScanner::sweepLoop()
 {
     static constexpr int kMinRetryMs = 500, kMaxRetryMs = 5000;
-    int                  retry_ms = kMinRetryMs;
+    int                  retry_ms   = kMinRetryMs;
+    auto                 sum_since  = steady_clock::now();
+    long                 sum_sweeps = 0, sum_rejected = 0;
+    uint64_t             sum_det0   = detections_.load();
+    bool                 first_open = true;
     while (running_)
     {
         try
@@ -98,6 +104,10 @@ void SpectrumScanner::sweepLoop()
             // never-fully-opened source (sendTaskStop() no-ops without a
             // task_id_, and the fd guard handles udp_fd_ == -1).
             source_->close();
+            // Shutdown interrupted the request (the signal flag is set before
+            // stop() clears running_): not an error.
+            if (!running_ || shutdownRequested())
+                break;
             // Back off 0.5 s doubling to 5 s: a fixed 5 s left the scanner
             // idle long after the radio was free again (a rejection costs the
             // controller a few ms). Reset after the next successful open.
@@ -106,14 +116,36 @@ void SpectrumScanner::sweepLoop()
             for (int waited = 0; waited < retry_ms && running_; waited += 100)
                 std::this_thread::sleep_for(milliseconds(100));
             retry_ms = std::min(2 * retry_ms, kMaxRetryMs);
+            ++sum_rejected;
             continue;
         }
         retry_ms = kMinRetryMs;
+        ++sum_sweeps;
+        // Per-sweep lines are at debug (several per sweep flooded journald
+        // with fast radios); one summary a minute at info instead.
+        if (const auto now = steady_clock::now(); now - sum_since >= minutes(1))
+        {
+            spdlog::info("[Scanner] {:.3f}-{:.3f} MHz: {} sweeps, {} rejected, {} detections "
+                         "in the last {:.0f} s",
+                         cfg_.sweep.start_hz.in(au::hertz) / 1e6,
+                         cfg_.sweep.stop_hz.in(au::hertz) / 1e6,
+                         sum_sweeps,
+                         sum_rejected,
+                         detections_.load() - sum_det0,
+                         duration<double>(now - sum_since).count());
+            sum_since    = now;
+            sum_sweeps   = 0;
+            sum_rejected = 0;
+            sum_det0     = detections_.load();
+        }
 
-        spdlog::info("[Scanner] source open: {} channel(s)  {:.3f}–{:.3f} MHz",
-                     cfg_.device.rx_channels,
-                     cfg_.sweep.start_hz.in(au::hertz) / 1e6,
-                     cfg_.sweep.stop_hz.in(au::hertz) / 1e6);
+        // First open at info (deployment scripts wait for it), then debug.
+        spdlog::log(first_open ? spdlog::level::info : spdlog::level::debug,
+                    "[Scanner] source open: {} channel(s)  {:.3f}–{:.3f} MHz",
+                    cfg_.device.rx_channels,
+                    cfg_.sweep.start_hz.in(au::hertz) / 1e6,
+                    cfg_.sweep.stop_hz.in(au::hertz) / 1e6);
+        first_open = false;
 
         while (running_)
         {
@@ -134,7 +166,10 @@ void SpectrumScanner::sweepLoop()
                 if (dwell.ch_samples[0].size() >= (size_t)cfg_.sweep.fft_size)
                 {
                     for (auto& d : processDwell(0, dwell.center_hz, sr, dwell.ch_samples[0]))
+                    {
+                        ++detections_;
                         cb_(d);
+                    }
                 }
             }
             else
@@ -155,7 +190,10 @@ void SpectrumScanner::sweepLoop()
                 }
                 for (auto& f : futs)
                     for (auto& d : f.get())
+                    {
+                        ++detections_;
                         cb_(d);
+                    }
             }
         }
 

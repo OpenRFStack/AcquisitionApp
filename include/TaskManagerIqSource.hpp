@@ -186,7 +186,8 @@ private:
     std::string buildScanRequest(const std::string& req_id) const;
 
     /// @brief Reset per-channel accumulators and current_center_hz_ to zero.
-    void resetAccum();
+    void     resetAccum();
+    uint64_t last_logged_losses_ = 0;  ///< resetAccum: log stats only when losses grow
 
     /// Persistent AMQP channel — connects once at startup, reused for all
     /// task submissions and health queries. Avoids the ~30 s Artemis setup

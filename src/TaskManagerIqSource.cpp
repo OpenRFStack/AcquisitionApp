@@ -105,8 +105,14 @@ TaskManagerIqSource::~TaskManagerIqSource()
 
 void TaskManagerIqSource::resetAccum()
 {
-    const auto& st = assembler_.stats();
-    if (st.gaps || st.overflows || st.late_packets || st.malformed)
+    // Stats are cumulative: logging whenever any counter was non-zero
+    // repeated the line on every task close (~20/s) after the first gap.
+    // Report only when a loss counter has grown since the last report.
+    const auto& st     = assembler_.stats();
+    const auto  losses = st.gaps + st.overflows + st.late_packets + st.malformed;
+    if (losses != last_logged_losses_)
+    {
+        last_logged_losses_ = losses;
         spdlog::info("[TaskMgrSrc] stream stats: {} pkts, {} gaps ({} pkts lost), {} overflows, "
                      "{} late, {} malformed, {} samples discarded to avoid splicing",
                      st.packets,
@@ -116,6 +122,7 @@ void TaskManagerIqSource::resetAccum()
                      st.late_packets,
                      st.malformed,
                      st.discarded_samples);
+    }
     assembler_.reset();
 }
 
@@ -150,7 +157,7 @@ void TaskManagerIqSource::bindUdp(uint16_t port)
                                  + ": " + strerror(errno));
     }
 
-    spdlog::info("[TaskMgrSrc] UDP socket bound on {}:{}", cfg_.receiver.local_ip, port);
+    spdlog::debug("[TaskMgrSrc] UDP socket bound on {}:{}", cfg_.receiver.local_ip, port);
 }
 
 std::string TaskManagerIqSource::buildScanRequest(const std::string& req_id) const
@@ -178,8 +185,8 @@ std::string TaskManagerIqSource::buildScanRequest(const std::string& req_id) con
             c = std::min(c + 0.25 * step_hz, stop_hz - 0.5 * step_hz);
         centers.erase(std::unique(centers.begin(), centers.end()), centers.end());
     }
-    json       entries = json::array();
-    int        step_i  = 0;
+    json entries = json::array();
+    int  step_i  = 0;
     for (double c : centers)
         entries.push_back(json{{"step", step_i++},
                                {"center_freq_hz", c},
@@ -205,8 +212,8 @@ std::string TaskManagerIqSource::buildScanRequest(const std::string& req_id) con
     // left channels 1.. on controller-assigned ports nobody listened on: with
     // rx_channels 2 not one detection on channel 1 (ACQ-31).
     if (prebound_port_ > 0)
-        streaming_obj["dest_ports"] = std::vector<int>(
-            (size_t)std::max(1, cfg_.device.rx_channels), static_cast<int>(prebound_port_));
+        streaming_obj["dest_ports"] = std::vector<int>((size_t)std::max(1, cfg_.device.rx_channels),
+                                                       static_cast<int>(prebound_port_));
 
     json req = {{"msg_type", "TASK_REQUEST_SCAN"},
                 {"schema_version", "2.0"},
@@ -234,7 +241,7 @@ uint16_t TaskManagerIqSource::submitTask()
     std::string req_id = makeReqId();
     std::string body   = buildScanRequest(req_id);
 
-    spdlog::info("[TaskMgrSrc] submitting SCAN task (req_id={})", req_id);
+    spdlog::debug("[TaskMgrSrc] submitting SCAN task (req_id={})", req_id);
 
     auto resp = amqp_ch_->exchange(body, req_id, 30'000);
     if (!resp.received)
@@ -256,7 +263,7 @@ uint16_t TaskManagerIqSource::submitTask()
     if (port == 0)
         throw std::runtime_error("ACCEPTED response missing streams[0].udp_port");
 
-    spdlog::info("[TaskMgrSrc] task accepted (task_id={} udp_port={})", task_id_, port);
+    spdlog::debug("[TaskMgrSrc] task accepted (task_id={} udp_port={})", task_id_, port);
     return port;
 }
 
@@ -274,7 +281,7 @@ void TaskManagerIqSource::sendTaskStop()
                 {"task_id", task_id_},
                 {"reason", "scanner stopping"}};
     amqp_ch_->send(msg.dump());
-    spdlog::info("[TaskMgrSrc] TASK_STOP sent for task_id={}", task_id_);
+    spdlog::debug("[TaskMgrSrc] TASK_STOP sent for task_id={}", task_id_);
     task_id_.clear();
 }
 

@@ -95,6 +95,7 @@ private:
 
     std::vector<std::unique_ptr<FftProcessor>> processors_;
     std::atomic<bool>                          running_{false};
+    std::atomic<uint64_t>                      detections_{0};  ///< emitted (minute summary)
     std::thread                                thread_;
 
     /// Per-channel noise-floor estimator (keeps its own sweep history per entry).
