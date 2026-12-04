@@ -379,9 +379,41 @@ void TaskManagerIqSource::open()
         bindUdp(ctrl_port);
     }
     resetAccum();
+    stream_src_ip_     = 0;
+    foreign_logged_    = false;
     first_task_packet_ = true;
     sweep_done_        = false;
     running_           = true;
+}
+
+bool TaskManagerIqSource::acceptSender(const sockaddr_in& from, const uint8_t* p, size_t n)
+{
+    const uint32_t ip = from.sin_addr.s_addr;
+    if (stream_src_ip_ == 0)
+    {
+        uint32_t magic = 0;
+        if (n < sizeof(sdr::IqPacketHeader)
+            || (std::memcpy(&magic, p, sizeof magic), magic != sdr::IQ_PACKET_MAGIC))
+        {
+            ++foreign_dropped_;
+            return false;  // not IQ: do not latch on it
+        }
+        stream_src_ip_ = ip;
+        return true;
+    }
+    if (ip == stream_src_ip_)
+        return true;
+    ++foreign_dropped_;
+    if (!foreign_logged_)
+    {
+        foreign_logged_         = true;
+        char a[INET_ADDRSTRLEN] = {}, b[INET_ADDRSTRLEN] = {};
+        inet_ntop(AF_INET, &from.sin_addr, a, sizeof a);
+        inet_ntop(AF_INET, &stream_src_ip_, b, sizeof b);
+        spdlog::warn(
+            "[TaskMgrSrc] dropping datagrams from {} on the IQ port (stream comes from {})", a, b);
+    }
+    return false;
 }
 
 void TaskManagerIqSource::stop()
@@ -432,7 +464,14 @@ bool TaskManagerIqSource::next(Dwell& d)
 
     while (running_)
     {
-        ssize_t n = ::recvfrom(udp_fd_, pkt_buf_.data(), pkt_buf_.size(), 0, nullptr, nullptr);
+        sockaddr_in from{};
+        socklen_t   from_len = sizeof from;
+        ssize_t     n        = ::recvfrom(udp_fd_,
+                               pkt_buf_.data(),
+                               pkt_buf_.size(),
+                               0,
+                               reinterpret_cast<sockaddr*>(&from),
+                               &from_len);
         if (n < 0)
         {
             // EINTR is not a real failure -- it just means a signal hit this
@@ -471,6 +510,13 @@ bool TaskManagerIqSource::next(Dwell& d)
             spdlog::error("[TaskMgrSrc] recvfrom error: {}", strerror(errno));
             return false;
         }
+        // ACQ-37: the port takes datagrams from anyone. Latch the sender of
+        // the first valid IQ packet of the task and drop other hosts' (any
+        // LAN host could inject spectrum, and every stray datagram reset the
+        // end-of-stream timeout). IP only: after a combine the RM may move a
+        // task to another streamer socket (new source port).
+        if (!acceptSender(from, pkt_buf_.data(), (size_t)n))
+            continue;
         first_task_packet_ = false;
         no_data_ms         = 0;
         // Header validation, dwell boundaries, sequence-gap / overflow

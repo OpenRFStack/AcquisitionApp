@@ -46,6 +46,8 @@ Contact author for permission: https://github.com/OpenRFStack
 #include "IqSource.hpp"
 #include "SweepConfig.hpp"
 
+#include <netinet/in.h>
+
 #include <atomic>
 #include <condition_variable>
 #include <memory>
@@ -156,6 +158,21 @@ private:
     /// as over. Reset only in open() (new task), not per-dwell.
     bool first_task_packet_{true};
 
+    /// ACQ-37: IQ sender latched from the task's first valid packet
+    /// (network order, 0 = none yet); datagrams from other hosts dropped.
+    uint32_t stream_src_ip_{0};
+    bool     foreign_logged_{false};
+    uint64_t foreign_dropped_{0};
+    bool     acceptSender(const struct sockaddr_in& from, const uint8_t* p, size_t n);
+
+public:
+    /// Datagrams dropped as not from the task's IQ sender (tests / stats).
+    uint64_t foreignDropped() const
+    {
+        return foreign_dropped_;
+    }
+
+private:
     /// Start frequency for the next SCAN task submission.
     /// Updated after every completed dwell, aligned to the entry grid. When the
     /// task ends (sweep complete or preemption), buildScanRequest() starts
