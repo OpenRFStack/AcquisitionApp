@@ -203,7 +203,13 @@ private:
     std::string buildScanRequest(const std::string& req_id) const;
 
     /// @brief Reset per-channel accumulators and current_center_hz_ to zero.
-    void     resetAccum();
+    void resetAccum();
+
+public:
+    /// Ends the back-off early when another task of the RM ends (ACQ-39).
+    void waitRetry(int ms, const std::atomic<bool>& run) override;
+
+private:
     uint64_t last_logged_losses_ = 0;  ///< resetAccum: log stats only when losses grow
 
     /// Persistent AMQP channel — connects once at startup, reused for all

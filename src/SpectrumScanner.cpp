@@ -144,8 +144,7 @@ void SpectrumScanner::sweepLoop()
                         "[Scanner] source open failed: {} — retrying in {} ms",
                         e.what(),
                         retry_ms);
-            for (int waited = 0; waited < retry_ms && running_; waited += 100)
-                std::this_thread::sleep_for(milliseconds(100));
+            source_->waitRetry(retry_ms, running_);
             retry_ms = std::min(2 * retry_ms, kMaxRetryMs);
             ++sum_rejected;
             last_reject = e.what();

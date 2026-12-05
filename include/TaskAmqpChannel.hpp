@@ -88,6 +88,25 @@ public:
         return terminal_.count(task_id) != 0;
     }
 
+    /// Wait (at most @p timeout_ms, while @p run) until some task of the RM
+    /// reaches a terminal state after @p seen terminal events — its radio
+    /// may be free. Returns the current event count (ACQ-39).
+    uint64_t waitTerminalEvent(uint64_t seen, int timeout_ms, const std::atomic<bool>& run)
+    {
+        std::unique_lock<std::mutex> lk(mu_);
+        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        while (terminal_events_ == seen && run.load() && !shutdownRequested().load()
+               && std::chrono::steady_clock::now() < end)
+            terminal_cv_.wait_for(lk, std::chrono::milliseconds(50));
+        return terminal_events_;
+    }
+
+    uint64_t terminalEvents()
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        return terminal_events_;
+    }
+
     ~TaskAmqpChannel()
     {
         stop();
@@ -361,6 +380,8 @@ private:
             std::lock_guard<std::mutex> lk(mu_);
             if (terminal_.insert(tid).second)
             {
+                ++terminal_events_;
+                terminal_cv_.notify_all();
                 terminal_order_.push_back(tid);
                 if (terminal_order_.size() > MAX_TERMINAL)  // every task of the RM passes by
                 {
@@ -404,6 +425,8 @@ private:
     std::mutex               mu_;
     std::condition_variable  ready_cv_;
     std::condition_variable  result_cv_;
+    std::condition_variable  terminal_cv_;          ///< a task reached a terminal state (mu_)
+    uint64_t                 terminal_events_ = 0;  ///< (mu_)
     bool                     ready_{false};
     bool                     stopped_{false};
     std::vector<std::string> held_;  ///< sends made while not connected (mu_)

@@ -400,6 +400,16 @@ void TaskManagerIqSource::open()
     running_           = true;
 }
 
+void TaskManagerIqSource::waitRetry(int ms, const std::atomic<bool>& run)
+{
+    // A rejection means the radio is busy: retry as soon as any task of
+    // the RM ends instead of sleeping out a back-off of up to 5 s while the
+    // radio may already be idle. The scanner still doubles the back-off.
+    if (!amqp_ch_)
+        return IqSource::waitRetry(ms, run);
+    amqp_ch_->waitTerminalEvent(amqp_ch_->terminalEvents(), ms, run);
+}
+
 bool TaskManagerIqSource::acceptSender(const sockaddr_in& from, const uint8_t* p, size_t n)
 {
     const uint32_t ip = from.sin_addr.s_addr;

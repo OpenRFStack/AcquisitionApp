@@ -22,10 +22,13 @@ Contact author for permission: https://github.com/OpenRFStack
  * - **SoapyIqSource** (unit tests only) — drives a SoapySDR device directly,
  *   bypassing AMQP entirely.
  */
+#include <atomic>
+#include <chrono>
 #include <complex>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <au/units/hertz.hh>
@@ -77,6 +80,14 @@ public:
      *         std::runtime_error on other failures.
      */
     virtual void open() = 0;
+
+    /// Back off @p ms after a failed open(), returning early while @p run
+    /// stays true only if the source learns the radio may be free (ACQ-39).
+    virtual void waitRetry(int ms, const std::atomic<bool>& run)
+    {
+        for (int waited = 0; waited < ms && run.load(); waited += 100)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
 
     /// @brief Release all resources and cancel any in-flight task.
     virtual void close() = 0;
